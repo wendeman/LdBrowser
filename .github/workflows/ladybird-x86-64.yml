@@ -1,0 +1,58 @@
+name: Build Ladybird From Scratch (x86-64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Lower x86-64 CPU target to baseline x86-64
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          p = Path("Meta/CMake/compile_options.cmake")
+          text = p.read_text(encoding="utf-8")
+          updated = text.replace("-march=x86-64-v2", "-march=x86-64").replace("-march=native", "-march=x86-64")
+          if updated == text:
+              raise SystemExit("Expected -march=x86-64-v2 or -march=native in Meta/CMake/compile_options.cmake")
+          p.write_text(updated, encoding="utf-8")
+          EOF
+          git diff Meta/CMake/compile_options.cmake
+
+      - name: Configure with CMake
+        run: |
+          cmake --preset Release -B Build/release \
+            -DCMAKE_C_FLAGS="-march=x86-64 -mtune=generic" \
+            -DCMAKE_CXX_FLAGS="-march=x86-64 -mtune=generic"
+
+      - name: Build Ladybird
+        run: cmake --build --preset Release Build/release
+
+      - name: Stage runtime files and strip symbols
+        run: |
+          rm -rf Build/stage
+          mkdir -p Build/stage/bin Build/stage/lib
+
+          find Build/release -maxdepth 3 -type f -executable ! -name "*.sh" -exec cp -L {} Build/stage/bin/ \;
+          find Build/release -type f -name "*.so*" -exec cp -L {} Build/stage/lib/ \;
+
+          find Build/stage -type f \( -executable -o -name "*.so*" \) -exec strip --strip-unneeded {} + 2>/dev/null || true
+          find Build/stage -type f \( -name "*.o" -o -name "*.a" -o -name "*.cmake" \) -delete
+
+          du -sh Build/release Build/stage
+
+      - name: Archive staged output
+        run: tar -C Build -czf ladybird-x86-64-release.tar.gz stage
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ladybird-x86-64-release
+          path: ladybird-x86-64-release.tar.gz
