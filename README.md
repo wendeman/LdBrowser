@@ -1,9 +1,8 @@
-# Ladybird
+# Ldbrowser
 
-[Ladybird](https://ladybird.org) is a truly independent web browser, using a novel engine based on web standards.
-
+Ldbrowser is ladybird browser fork that runs in old pc's with older cpu instructions.
 > [!IMPORTANT]
-> Ladybird is alpha software, so some websites won’t work, and it will crash sometimes.
+> Ldbrowser is alpha software, so some websites won’t work, and it will crash sometimes.
 > When that happens, tell us! You can report a broken site from inside the browser.
 > After a crash, you can read the crash report and decide whether to send it.
 > Our [privacy policy](https://ladybird.org/privacy/) has the details.
@@ -12,7 +11,7 @@
 
 We aim to build a complete, usable browser for the modern web.
 
-Ladybird uses a [multi-process architecture](Documentation/ProcessArchitecture.md) with a main UI process,
+Ldbrowser uses a [multi-process architecture](Documentation/ProcessArchitecture.md) with a main UI process,
 WebContent renderer processes, and helper processes for tasks such as networking, image decoding, compositing and media.
 
 Documents from different sites run in separate renderer processes, each sandboxed from the rest of the system.
@@ -56,4 +55,4 @@ The project participation guidelines can be found in [`CONTRIBUTING.md`](CONTRIB
 
 ## License
 
-Ladybird is licensed under a 2-clause BSD license.
+Ldbrowser is licensed under a 2-clause BSD license.
