@@ -1,4 +1,4 @@
-name: Ladybird x86-64 Baseline Build
+name: Ladybird Core 2 Build
 
 on:
   workflow_dispatch:
@@ -11,79 +11,59 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            autoconf \
-            autoconf-archive \
-            automake \
-            build-essential \
-            ccache \
-            cmake \
-            curl \
-            git \
-            libdrm-dev \
-            libgl1-mesa-dev \
-            libpulse-dev \
-            libtool \
-            libxkbcommon-dev \
-            nasm \
-            ninja-build \
-            pkg-config \
-            python3 \
-            python3-venv \
-            qt6-base-dev \
-            qt6-tools-dev-tools \
-            qt6-wayland \
-            tar \
-            unzip \
-            zip
-          command -v cmake ninja gcc g++
+            autoconf autoconf-archive automake build-essential ccache cmake \
+            curl git fonts-liberation2 glslang-tools libdrm-dev libgl1-mesa-dev \
+            libncurses-dev libpipewire-0.3-dev libpulse-dev libtool \
+            libwayland-dev libxcb-icccm4-dev libxkbcommon-dev nasm ninja-build \
+            pkg-config python3 python3-venv qt6-base-dev qt6-positioning-dev \
+            qt6-tools-dev-tools qt6-wayland tar unzip zip
 
       - name: Checkout repository and submodules
         uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Patch compile_options.cmake to baseline x86-64
+      - name: Target Core 2 (C, C++, Rust and vcpkg)
         run: |
-          python3 - <<'EOF'
+          python3 - <<'PY'
           from pathlib import Path
 
           path = Path("Meta/CMake/compile_options.cmake")
-          original = path.read_text(encoding="utf-8")
-          patched = (
-              original.replace("-march=x86-64-v2", "-march=x86-64")
-                      .replace("-march=native", "-march=x86-64")
-          )
-          if patched == original:
-              raise SystemExit("No -march=x86-64-v2 or -march=native entries replaced in Meta/CMake/compile_options.cmake")
-          path.write_text(patched, encoding="utf-8")
-          EOF
-          git diff Meta/CMake/compile_options.cmake
+          text = path.read_text()
+          for old, new in [
+              ("-march=x86-64-v2", "-march=core2"),
+              ("-march=native", "-march=core2"),
+              ("-Ctarget-cpu=x86-64-v2", "-Ctarget-cpu=core2"),
+              ("-Ctarget-cpu=native", "-Ctarget-cpu=core2"),
+          ]:
+              if old not in text:
+                  raise SystemExit(f"{old} not found; Ladybird's build files changed")
+              text = text.replace(old, new)
+          path.write_text(text)
 
-      - name: Build Ladybird via ladybird.py
+          with open("Meta/CMake/vcpkg/base-triplets/x64-linux.cmake", "a") as f:
+              f.write('\nstring(APPEND VCPKG_C_FLAGS " -march=core2")\n')
+              f.write('string(APPEND VCPKG_CXX_FLAGS " -march=core2")\n')
+          PY
+          git diff
+
+      - name: Build Ladybird
         env:
-          CFLAGS: "-march=x86-64 -mtune=generic"
-          CXXFLAGS: "-march=x86-64 -mtune=generic"
+          CFLAGS: "-march=core2"
+          CXXFLAGS: "-march=core2"
           BUILD_PRESET: "Release"
         run: ./Meta/ladybird.py build
 
-      - name: Stage runtime files and strip symbols
+      - name: Stage runtime files
         run: |
-          rm -rf Build/stage
-          mkdir -p Build/stage/bin Build/stage/lib
-
-          find Build/release -maxdepth 3 -type f -executable ! -name "*.sh" -exec cp -L {} Build/stage/bin/ \;
-          find Build/release -type f -name "*.so*" -exec cp -L {} Build/stage/lib/ \;
-
+          cmake --install Build/release --prefix "$PWD/Build/stage"
           find Build/stage -type f \( -executable -o -name "*.so*" \) -exec strip --strip-unneeded {} + 2>/dev/null || true
-          find Build/stage -type f \( -name "*.o" -o -name "*.a" -o -name "*.cmake" \) -delete
-
-          du -sh Build/release Build/stage
 
       - name: Compress staged artifact
-        run: tar -C Build -czf ladybird-x86-64-release.tar.gz stage
+        run: tar -C Build -czf ladybird-core2.tar.gz stage
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ladybird-x86-64-release
-          path: ladybird-x86-64-release.tar.gz
+          name: ladybird-core2
+          path: ladybird-core2.tar.gz
