@@ -1,0 +1,15 @@
+name: Toolchain check
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat /etc/os-release
+          echo 'int main(){return 0;}' > t.c
+          gcc -march=core2 t.c -o t
+          readelf -n t | grep ISA || echo "no ISA marker"
+          for f in Scrt1.o crti.o crtbeginS.o crtendS.o crtn.o; do
+            echo "== $f"
+            readelf -n "$(gcc -print-file-name=$f)" | grep ISA || true
+          done
