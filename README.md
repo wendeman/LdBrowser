@@ -1,58 +1,54 @@
-# Ldbrowser
+LdBrowser
 
-Ldbrowser is ladybird browser fork that runs in old pc's with older cpu instructions.
-> [!IMPORTANT]
-> Ldbrowser is alpha software, so some websites won’t work, and it will crash sometimes.
-> When that happens, tell us! You can report a broken site from inside the browser.
-> After a crash, you can read the crash report and decide whether to send it.
-> Our [privacy policy](https://ladybird.org/privacy/) has the details.
 
-## Features
+LdBrowser is a fork of the Ladybird browser for old PCs whose processors lack newer CPU instructions.
 
-We aim to build a complete, usable browser for the modern web.
 
-Ldbrowser uses a [multi-process architecture](Documentation/ProcessArchitecture.md) with a main UI process,
-WebContent renderer processes, and helper processes for tasks such as networking, image decoding, compositing and media.
 
-Documents from different sites run in separate renderer processes, each sandboxed from the rest of the system.
-Image decoding and network connections are done out of process, separately for each site, to be more robust against
-malicious content.
 
-At the moment, many core library support components are inherited from SerenityOS:
+[!IMPORTANT]
+LdBrowser is experimental, alpha-stage software. Some websites won’t work, and it will crash sometimes.
 
-- LibWeb: Web rendering engine
-- LibJS: JavaScript engine
-- LibWasm: WebAssembly implementation
-- LibCrypto/LibTLS: Cryptography primitives and Transport Layer Security
-- LibHTTP: HTTP/1.1 client
-- LibGfx: 2D Graphics Library, Image Decoding and Rendering
-- LibUnicode: Unicode and locale support
-- LibMedia: Audio and video playback
-- LibCore: Event loop, OS abstraction layer
-- LibIPC: Inter-process communication
 
-## How do I run this?
+LdBrowser is an independent fork and is not affiliated with the Ladybird project. Please report problems with LdBrowser here, not to Ladybird.
 
-Download the alpha release for Linux or macOS from [ladybird.org](https://ladybird.org/download/).
 
-To build it yourself, see the [build instructions](Documentation/BuildInstructionsLadybird.md).
 
-Ladybird runs on Linux, macOS, Windows (with WSL2), and many other \*Nixes.
 
-## How do I read the documentation?
+Supported processors
 
-Code-related documentation can be found in the [documentation](Documentation/) folder.
 
-## Get in touch and participate!
+LdBrowser is meant for old x86-64 processors. The target machine has an Intel Core 2 Duo E6600:
 
-Join [our Discord server](https://discord.gg/nvfjVJ4Svh) to participate in issue and development discussions.
 
-Please read [Getting involved with Ladybird](Documentation/GettingStartedContributing.md) if you're new to Ladybird and want to help.
+Supported instruction sets: x86-64, MMX, SSE, SSE2, SSE3 and SSSE3
+Not supported: SSE4.1, SSE4.2, POPCNT, AVX and AVX2
 
-Before opening an issue, please see the [issue policy](CONTRIBUTING.md#issue-policy) and the [detailed issue-reporting guidelines](ISSUES.md).
+Features
 
-The project participation guidelines can be found in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## License
+For features, see Ladybird.
 
-Ldbrowser is licensed under a 2-clause BSD license.
+
+Building
+
+
+See the build instructions. A standard build targets the CPU of the machine that builds it, so use the compiler target above for C, C++, Rust and the vcpkg libraries. The toolchain’s startup files must also target baseline x86-64.
+
+
+Documentation
+
+
+Code documentation is in the Documentation folder.
+
+
+Contributing
+
+
+Bug reports and pull requests are welcome in this repository. Ladybird’s getting started guide is a useful introduction to the codebase.
+
+
+License
+
+
+LdBrowser is licensed under the 2-clause BSD license, like Ladybird.
