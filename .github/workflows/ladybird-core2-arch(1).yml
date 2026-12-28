@@ -1,0 +1,83 @@
+name: Ladybird Core 2 Arch Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed autoconf-archive base-devel ccache cmake curl git \
+            glslang less libdrm libgl libpipewire libpulse libxkbcommon nasm ninja perl python \
+            qt6-base qt6-positioning qt6-tools qt6-wayland rustup tar ttf-liberation unzip \
+            wayland which xcb-util-wm zip
+
+      - name: Check the toolchain targets baseline x86-64
+        run: |
+          echo 'int main(){return 0;}' > /tmp/t.c
+          gcc -march=core2 /tmp/t.c -o /tmp/t
+          if readelf -n /tmp/t | grep -E 'ISA needed:.*x86-64-v[234]'; then
+            echo "Toolchain requires a newer CPU"; exit 1
+          fi
+
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Target Core 2 (C, C++, Rust and vcpkg)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("Meta/CMake/compile_options.cmake")
+          text = path.read_text()
+          for old, new in [
+              ("-march=x86-64-v2", "-march=core2"),
+              ("-march=native", "-march=core2"),
+              ("-Ctarget-cpu=x86-64-v2", "-Ctarget-cpu=core2"),
+              ("-Ctarget-cpu=native", "-Ctarget-cpu=core2"),
+          ]:
+              if old not in text:
+                  raise SystemExit(f"{old} not found; Ladybird's build files changed")
+              text = text.replace(old, new)
+          path.write_text(text)
+
+          with open("Meta/CMake/vcpkg/base-triplets/x64-linux.cmake", "a") as f:
+              f.write('\nstring(APPEND VCPKG_C_FLAGS " -march=core2")\n')
+              f.write('string(APPEND VCPKG_CXX_FLAGS " -march=core2")\n')
+          PY
+
+      - name: Build Ladybird
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- env HOME=/home/builder CFLAGS=-march=core2 CXXFLAGS=-march=core2 \
+            BUILD_PRESET=Release bash -ec 'rustup default stable; ./Meta/ladybird.py build'
+
+      - name: Find the code that uses SSE4.1
+        run: |
+          objdump -d -C --start-address=0x215408 --stop-address=0x215420 Build/release/bin/js
+
+      - name: Stage runtime files
+        run: |
+          cmake --install Build/release --prefix "$PWD/Build/stage"
+
+      - name: Check CPU level of the result
+        run: |
+          bad=$(find Build/stage -type f | while read -r f; do
+            readelf -n "$f" 2>/dev/null | grep -qE 'ISA needed:.*x86-64-v[234]' && echo "$f"
+          done || true)
+          if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+
+      - name: Compress staged artifact
+        run: tar -C Build -czf ladybird-core2-arch.tar.gz stage
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ladybird-core2-arch
+          path: ladybird-core2-arch.tar.gz
