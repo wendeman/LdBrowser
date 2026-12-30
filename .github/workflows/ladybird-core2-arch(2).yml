@@ -1,0 +1,124 @@
+name: Ladybird Core 2 Arch Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed autoconf-archive base-devel ccache cmake curl git \
+            glslang less libdrm libgl libpipewire libpulse libxkbcommon nasm ninja perl python \
+            qt6-base qt6-positioning qt6-tools qt6-wayland rustup tar ttf-liberation unzip \
+            wayland which xcb-util-wm zip
+
+      - name: Check the toolchain targets baseline x86-64
+        run: |
+          echo 'int main(){return 0;}' > /tmp/t.c
+          gcc -march=core2 /tmp/t.c -o /tmp/t
+          if readelf -n /tmp/t | grep -E 'ISA needed:.*x86-64-v[234]'; then
+            echo "Toolchain requires a newer CPU"; exit 1
+          fi
+
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore caches
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            .ccache
+          key: core2-v1-${{ github.run_id }}
+          restore-keys: core2-v1-
+
+      - name: Target Core 2 (C, C++, Rust and vcpkg)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("Meta/CMake/compile_options.cmake")
+          text = path.read_text()
+          for old, new in [
+              ("-march=x86-64-v2", "-march=core2"),
+              ("-march=native", "-march=core2"),
+              ("-Ctarget-cpu=x86-64-v2", "-Ctarget-cpu=core2"),
+              ("-Ctarget-cpu=native", "-Ctarget-cpu=core2"),
+          ]:
+              if old not in text:
+                  raise SystemExit(f"{old} not found; Ladybird's build files changed")
+              text = text.replace(old, new)
+          path.write_text(text)
+
+          with open("Meta/CMake/vcpkg/base-triplets/x64-linux.cmake", "a") as f:
+              f.write('\nstring(APPEND VCPKG_C_FLAGS " -march=core2")\n')
+              f.write('string(APPEND VCPKG_CXX_FLAGS " -march=core2")\n')
+          PY
+
+      - name: Replace SSE4.1 code in the JavaScript lexer
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("Libraries/LibJS/Parser/Rust/src/unit.rs")
+          text = path.read_text()
+          load = "_mm_loadu_si128({} as *const __m128i)"
+          changes = []
+          for name, ptr in [("a", "p"), ("b", "p.add(8)")]:
+              value = load.format(ptr)
+              changes.append((
+                  f"let {name} = _mm_min_epu16({value}, cap);",
+                  f"let {name} = {value};\n"
+                  f"            let {name} = _mm_sub_epi16({name}, _mm_subs_epu16({name}, cap));",
+              ))
+          changes.append((
+              "(_mm_cvtsi128_si64(x) as u64, _mm_extract_epi64::<1>(x) as u64)",
+              "(_mm_cvtsi128_si64(x) as u64, _mm_cvtsi128_si64(_mm_unpackhi_epi64(x, x)) as u64)",
+          ))
+          for old, new in changes:
+              if text.count(old) != 1:
+                  raise SystemExit(f"Expected exactly one match for: {old}")
+              text = text.replace(old, new)
+          path.write_text(text)
+          PY
+
+      - name: Build Ladybird
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- env HOME=/home/builder CFLAGS=-march=core2 CXXFLAGS=-march=core2 \
+            BUILD_PRESET=Release CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" CCACHE_MAXSIZE=5G bash -ec 'rustup default stable; ./Meta/ladybird.py build'
+
+      - name: Save caches
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            .ccache
+          key: core2-v1-${{ github.run_id }}
+
+      - name: Stage runtime files
+        run: |
+          cmake --install Build/release --prefix "$PWD/Build/stage"
+
+      - name: Check CPU level of the result
+        run: |
+          bad=$(find Build/stage -type f | while read -r f; do
+            readelf -n "$f" 2>/dev/null | grep -qE 'ISA needed:.*x86-64-v[234]' && echo "$f"
+          done || true)
+          if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+
+      - name: Compress staged artifact
+        run: tar -C Build -czf ladybird-core2-arch.tar.gz stage
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ladybird-core2-arch
+          path: ladybird-core2-arch.tar.gz
