@@ -1,0 +1,206 @@
+name: Ladybird Core 2 Arch Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed autoconf-archive base-devel ccache cmake curl git \
+            glslang less libdrm libgl libpipewire libpulse libxkbcommon nasm ninja perl python \
+            qt6-base qt6-positioning qt6-tools qt6-wayland rustup tar ttf-liberation unzip \
+            wayland which xcb-util-wm zip
+
+      - name: Check the toolchain targets baseline x86-64
+        run: |
+          echo 'int main(){return 0;}' > /tmp/t.c
+          gcc -march=core2 /tmp/t.c -o /tmp/t
+          if readelf -n /tmp/t | grep -E 'ISA needed:.*x86-64-v[234]'; then
+            echo "Toolchain requires a newer CPU"; exit 1
+          fi
+
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore caches
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            .ccache
+          key: core2-v1-${{ github.run_id }}
+          restore-keys: core2-v1-
+
+      - name: Target Core 2 (C, C++, Rust and vcpkg)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("Meta/CMake/compile_options.cmake")
+          text = path.read_text()
+          for old, new in [
+              ("-march=x86-64-v2", "-march=core2"),
+              ("-march=native", "-march=core2"),
+              ("-Ctarget-cpu=x86-64-v2", "-Ctarget-cpu=core2"),
+              ("-Ctarget-cpu=native", "-Ctarget-cpu=core2"),
+          ]:
+              if old not in text:
+                  raise SystemExit(f"{old} not found; Ladybird's build files changed")
+              text = text.replace(old, new)
+          path.write_text(text)
+
+          with open("Meta/CMake/vcpkg/base-triplets/x64-linux.cmake", "a") as f:
+              f.write('\nstring(APPEND VCPKG_C_FLAGS " -march=core2")\n')
+              f.write('string(APPEND VCPKG_CXX_FLAGS " -march=core2")\n')
+          PY
+
+      - name: Replace SSE4.1 code in the JavaScript lexer
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("Libraries/LibJS/Parser/Rust/src/unit.rs")
+          text = path.read_text()
+          load = "_mm_loadu_si128({} as *const __m128i)"
+          changes = []
+          for name, ptr in [("a", "p"), ("b", "p.add(8)")]:
+              value = load.format(ptr)
+              changes.append((
+                  f"let {name} = _mm_min_epu16({value}, cap);",
+                  f"let {name} = {value};\n"
+                  f"            let {name} = _mm_sub_epi16({name}, _mm_subs_epu16({name}, cap));",
+              ))
+          changes.append((
+              "(_mm_cvtsi128_si64(x) as u64, _mm_extract_epi64::<1>(x) as u64)",
+              "(_mm_cvtsi128_si64(x) as u64, _mm_cvtsi128_si64(_mm_unpackhi_epi64(x, x)) as u64)",
+          ))
+          for old, new in changes:
+              if text.count(old) != 1:
+                  raise SystemExit(f"Expected exactly one match for: {old}")
+              text = text.replace(old, new)
+          path.write_text(text)
+          PY
+
+      - name: Port the WebAssembly engine to SSSE3
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          o = ['.intel_syntax noprefix']
+          def mac(name, params, load, body, store, early=''):
+              o.append(f'.macro {name} {params}')
+              if early: o.append(early)
+              o.extend(['lea rsp, [rsp - 256]', 'pushfq', load,
+                        'mov [rsp+96], rax', 'mov [rsp+104], rcx', 'mov [rsp+112], rdx',
+                        body,
+                        'mov rax, [rsp+96]', 'mov rcx, [rsp+104]', 'mov rdx, [rsp+112]',
+                        store, 'popfq', 'lea rsp, [rsp + 256]', '.endm'])
+          A, B, R = 16, 32, 48
+          two = f'movdqu [rsp+{A}], \\dst\nmovdqu [rsp+{B}], \\src'
+          out = f'movdqu \\dst, [rsp+{R}]'
+          size = {1: 'byte', 2: 'word', 4: 'dword'}
+          def each(n, width, f):
+              return '\n'.join(f(i * width) for i in range(n))
+          for op, w, ext, cc in [('pminsb',1,'movsx','g'),('pmaxsb',1,'movsx','l'),('pminuw',2,'movzx','g'),('pmaxuw',2,'movzx','l'),
+                                 ('pminsd',4,'mov','g'),('pmaxsd',4,'mov','l'),('pminud',4,'mov','a'),('pmaxud',4,'mov','b')]:
+              reg = {1: 'al', 2: 'ax', 4: 'eax'}[w]
+              mac(op, 'dst, src', two, each(16//w, w, lambda k:
+                  f'{ext} eax, {size[w]} ptr [rsp+{A+k}]\n{ext} ecx, {size[w]} ptr [rsp+{B+k}]\ncmp eax, ecx\ncmov{cc} eax, ecx\nmov [rsp+{R+k}], {reg}'), out)
+          mac('pmulld', 'dst, src', two, each(4, 4, lambda k: f'mov eax, [rsp+{A+k}]\nimul eax, [rsp+{B+k}]\nmov [rsp+{R+k}], eax'), out)
+          for op, cc in [('pcmpeqq','e'),('pcmpgtq','g')]:
+              mac(op, 'dst, src', two, each(2, 8, lambda k: f'xor ecx, ecx\nmov rax, [rsp+{A+k}]\ncmp rax, [rsp+{B+k}]\nset{cc} cl\nneg rcx\nmov [rsp+{R+k}], rcx'), out)
+          pack = []
+          for i in range(8):
+              base = A if i < 4 else B
+              pack.append(f'mov eax, [rsp+{base+(i%4)*4}]\nxor ecx, ecx\ntest eax, eax\ncmovs eax, ecx\nmov ecx, 65535\ncmp eax, ecx\ncmovg eax, ecx\nmov [rsp+{R+i*2}], ax')
+          mac('packusdw', 'dst, src', two, '\n'.join(pack), out)
+          for suffix, w in [('bw',1),('wd',2),('dq',4)]:
+              for sign in 'sz':
+                  def one(k, w=w, sign=sign):
+                      s = f'{size[w]} ptr [rsp+{B+k}]'
+                      if w == 4:
+                          load = f'movsxd rax, {s}' if sign == 's' else f'mov eax, {s}'
+                      else:
+                          load = f'mov{sign}x eax, {s}'
+                      return f'{load}\nmov [rsp+{R+k*2}], ' + {1:'ax',2:'eax',4:'rax'}[w]
+                  mac(f'pmov{sign}x{suffix}', 'dst, src:vararg', f'movq qword ptr [rsp+{B}], \\dst', each(8//w, w, one), out, early='movq \\dst, \\src')
+          for op, sz, n in [('roundsd','qword',1),('roundpd','qword',2),('roundss','dword',1),('roundps','dword',4)]:
+              w = 8 if sz == 'qword' else 4
+              body = ('fnstcw word ptr [rsp+80]\nmovzx eax, word ptr [rsp+80]\nand eax, 0xF3FF\nor eax, (\\mode & 3) << 10\n'
+                      'mov [rsp+82], ax\nfldcw word ptr [rsp+82]\n'
+                      + each(n, w, lambda k: f'fld {sz} ptr [rsp+{B+k}]\nfrndint\nfstp {sz} ptr [rsp+{A+k}]')
+                      + '\nfldcw word ptr [rsp+80]')
+              mac(op, 'dst, src, mode', two, body, f'movdqu \\dst, [rsp+{A}]')
+          for suffix, w, reg in [('b',1,'al'),('d',4,'eax'),('q',8,'rax')]:
+              mac(f'pinsr{suffix}', 'dst, src, index', f'movdqu [rsp+{A}], \\dst\nmov qword ptr [rsp+{B}], 0\nmov [rsp+{B}], \\src',
+                  f'mov rax, [rsp+{B}]\nmov [rsp+{A}+(\\index)*{w}], {reg}', f'movdqu \\dst, [rsp+{A}]')
+              load = 'movzx eax, byte' if w == 1 else ('mov eax, dword' if w == 4 else 'mov rax, qword')
+              mac(f'pextr{suffix}', 'dst, src, index', f'movdqu [rsp+{A}], \\src',
+                  f'{load} ptr [rsp+{A}+(\\index)*{w}]\nmov [rsp+{R}], rax', f'mov \\dst, [rsp+{R}]')
+          mac('popcnt', 'dst, src:vararg', f'mov qword ptr [rsp+{B}], 0\nmov [rsp+{B}], \\dst\nmov \\dst, \\src\nmov [rsp+{B}], \\dst',
+              f'mov rax, [rsp+{B}]\nxor edx, edx\n1:\ntest rax, rax\njz 2f\nlea rcx, [rax-1]\nand rax, rcx\ninc edx\njmp 1b\n2:\nmov [rsp+{R}], rdx',
+              f'mov \\dst, [rsp+{R}]')
+          Path('Libraries/LibWasm/Engine/src/sse2_compat.S').write_text('\n'.join(o) + '\n')
+
+          def swap(file, old, new):
+              path = Path(file)
+              text = path.read_text()
+              if text.count(old) != 1:
+                  raise SystemExit(f"{file}: expected exactly one match for: {old}")
+              path.write_text(text.replace(old, new))
+
+          swap("Libraries/LibWasm/Engine/build.rs",
+               "write_if_changed(&assembly_path, assembly.as_str());",
+               'write_if_changed(&assembly_path, &format!("{}{}", include_str!("src/sse2_compat.S"), assembly.as_str()));')
+          swap("Libraries/LibWasm/Engine/src/runtime/interpreter.rs",
+               'let mut missing = missing_cpu_features!("ssse3", "sse4.1", "sse4.2", "popcnt");',
+               'let mut missing = missing_cpu_features!("ssse3");')
+          PY
+
+      - name: Build Ladybird
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- env HOME=/home/builder CFLAGS=-march=core2 CXXFLAGS=-march=core2 \
+            BUILD_PRESET=Release CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" CCACHE_MAXSIZE=5G bash -ec 'rustup default stable; ./Meta/ladybird.py build'
+
+      - name: Save caches
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            .ccache
+          key: core2-v1-${{ github.run_id }}
+
+      - name: Check the WebAssembly engine has no newer instructions
+        run: |
+          files=$(grep -rl --include=interpreter.S '^\.macro popcnt' Build/release)
+          for f in $files; do
+            as --64 -march=generic64+ssse3 -o /dev/null "$f"
+          done
+
+      - name: Stage runtime files
+        run: |
+          cmake --install Build/release --prefix "$PWD/Build/stage"
+
+      - name: Check CPU level of the result
+        run: |
+          bad=$(find Build/stage -type f | while read -r f; do
+            readelf -n "$f" 2>/dev/null | grep -qE 'ISA needed:.*x86-64-v[234]' && echo "$f"
+          done || true)
+          if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+
+      - name: Compress staged artifact
+        run: tar -C Build -czf ladybird-core2-arch.tar.gz stage
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ladybird-core2-arch
+          path: ladybird-core2-arch.tar.gz
